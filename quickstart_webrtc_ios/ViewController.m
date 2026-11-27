@@ -9,15 +9,13 @@ static NSString* const BANUBA_SDK_KEY = @<#place your token here#>;
 
 @property(nonatomic, strong) RTCCameraVideoCapturer* cameraVideoCapturer;
 @property(nonatomic, strong) RTCVideoTrack* rtcTrack;
-@property(nonatomic, strong) UIView<RTCVideoRenderer>* rtcEAGLVideoView;
+@property(nonatomic, strong) UIView<RTCVideoRenderer>* rtcVideoView;
 @property(nonatomic, assign) AVCaptureDevicePosition devicePosition;
 @property(nonatomic, strong) RTCPeerConnectionFactory* factory;
 @property(nonatomic, strong) RTCVideoSource* videoSource;
 @property UIInterfaceOrientation orientation;
 @property(nonatomic, strong) BNBOffscreenEffectPlayer* effectPlayer;
 @property BOOL effectLoaded;
-
-- (void)statusBarOrientationDidChange:(NSNotification*)notification;
 
 @end
 
@@ -30,26 +28,35 @@ static NSString* const BANUBA_SDK_KEY = @<#place your token here#>;
     [super viewDidLoad];
     // Do any additional setup after loading the view.
     _orientation = UIInterfaceOrientationPortrait;
-    [[NSNotificationCenter defaultCenter] addObserver:self
-                                             selector:@selector(statusBarOrientationDidChange:)
-                                                 name:UIApplicationDidChangeStatusBarOrientationNotification
-                                               object:nil];
+    self.devicePosition = AVCaptureDevicePositionFront;
+    AVCaptureDevice* device = [self findDeviceForPosition:self.devicePosition];
+    if (device == nil) {
+        UILabel* message = [[UILabel alloc] init];
+        message.text = @"A camera is required for the WebRTC preview.";
+        message.textAlignment = NSTextAlignmentCenter;
+        message.numberOfLines = 0;
+        message.translatesAutoresizingMaskIntoConstraints = NO;
+        [self.view addSubview:message];
+        [NSLayoutConstraint activateConstraints:@[
+            [message.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+            [message.leadingAnchor constraintEqualToAnchor:self.view.layoutMarginsGuide.leadingAnchor],
+            [message.trailingAnchor constraintEqualToAnchor:self.view.layoutMarginsGuide.trailingAnchor],
+        ]];
+        return;
+    }
     [self setUpView];
-    [self setUpData];
+    [self setUpDataWithDevice:device];
 }
 
 - (void)setUpView
 {
-    [self.view addSubview:self.rtcEAGLVideoView];
-    self.rtcEAGLVideoView.frame = self.view.bounds;
+    [self.view addSubview:self.rtcVideoView];
+    self.rtcVideoView.frame = self.view.bounds;
 }
 
-- (void)setUpData
+- (void)setUpDataWithDevice:(AVCaptureDevice*)device
 {
-    [self.rtcTrack addRenderer:self.rtcEAGLVideoView];
-
-    self.devicePosition = AVCaptureDevicePositionFront;
-    AVCaptureDevice* device = [self findDeviceForPosition:self.devicePosition];
+    [self.rtcTrack addRenderer:self.rtcVideoView];
 
     AVCaptureDeviceFormat* format = [self selectFormatForDevice:device];
     int fps = [self selectFpsForFormat:format];
@@ -60,23 +67,32 @@ static NSString* const BANUBA_SDK_KEY = @<#place your token here#>;
                                      NSLog(@"Capture initialization completed: %@", [error description]);
                                    }];
 
-    [self setUpBNBOffscreenEffectPlayer];
+    if (BANUBA_SDK_KEY.length > 0) {
+        [self setUpBNBOffscreenEffectPlayer];
+    }
 }
 
 - (void)viewDidLayoutSubviews
 {
     [super viewDidLayoutSubviews];
-    UIInterfaceOrientation orientation = UIApplication.sharedApplication.statusBarOrientation;
-    BOOL isLandscape = orientation != UIDeviceOrientationPortrait;
+    if (_rtcVideoView == nil) {
+        return;
+    }
+    UIInterfaceOrientation orientation = self.view.window.windowScene.interfaceOrientation;
+    if (orientation != UIInterfaceOrientationUnknown && orientation != _orientation) {
+        _orientation = orientation;
+        [self rotateEffectPlayerSurface:orientation];
+    }
+    BOOL isLandscape = UIInterfaceOrientationIsLandscape(_orientation);
     CGSize size = CGSizeMake(self.view.bounds.size.width, self.view.bounds.size.width * 16 / 9);
     if (isLandscape) {
         size = CGSizeMake(self.view.bounds.size.height * 16 / 9, self.view.bounds.size.height);
     }
     CGFloat left = isLandscape ? self.view.safeAreaInsets.left : 0;
     // TODO:
-    self.rtcEAGLVideoView.frame = CGRectMake(left, 0, size.width, size.height);
+    self.rtcVideoView.frame = CGRectMake(left, 0, size.width, size.height);
     // Flip horizontaly, mirror
-    // self.rtcEAGLVideoView.transform = CGAffineTransformMakeScale(-1, 1);
+    // self.rtcVideoView.transform = CGAffineTransformMakeScale(-1, 1);
 }
 
 - (void)setUpBNBOffscreenEffectPlayer
@@ -96,25 +112,20 @@ static NSString* const BANUBA_SDK_KEY = @<#place your token here#>;
     // Load effect
     self.effectLoaded = NO;
     [self.effectPlayer loadEffect:@"Afro"
-                       completion:^{
-                         self.effectLoaded = YES;
+                       completion:^(bool success) {
+                         self.effectLoaded = success;
                        }];
 }
 
 - (AVCaptureDevice*)findDeviceForPosition:(AVCaptureDevicePosition)position
 {
     NSArray<AVCaptureDevice*>* captureDevices = [RTCCameraVideoCapturer captureDevices];
-    if (captureDevices.count == 0){
-        @throw [NSException exceptionWithName:NSInternalInconsistencyException
-                        reason:@"Cannot find device that supports video capture. Take into the attention, that webRTC doesn't support such devices for simulator. That is why this sample cannot be run in Xcode Simulator."
-                        userInfo:nil];
-    }
     for (AVCaptureDevice* device in captureDevices) {
         if (device.position == position) {
             return device;
         }
     }
-    return captureDevices[0];
+    return captureDevices.firstObject;
 }
 
 - (AVCaptureDeviceFormat*)selectFormatForDevice:(AVCaptureDevice*)device
@@ -194,21 +205,15 @@ static NSString* const BANUBA_SDK_KEY = @<#place your token here#>;
     return _cameraVideoCapturer;
 }
 
-- (UIView<RTCVideoRenderer>*)rtcEAGLVideoView
+- (UIView<RTCVideoRenderer>*)rtcVideoView
 {
-    if (!_rtcEAGLVideoView) {
-        _rtcEAGLVideoView = [[RTCEAGLVideoView alloc] init];
+    if (!_rtcVideoView) {
+        _rtcVideoView = [[RTCMTLVideoView alloc] init];
     }
-    return _rtcEAGLVideoView;
+    return _rtcVideoView;
 }
 
 #pragma mark - Delegate hadlers
-
-- (void)statusBarOrientationDidChange:(NSNotification*)notification
-{
-    _orientation = UIApplication.sharedApplication.statusBarOrientation;
-    [self rotateEffectPlayerSurface:_orientation];
-}
 
 - (void)capturer:(RTCVideoCapturer*)capturer didCaptureVideoFrame:(RTCVideoFrame*)frame
 {

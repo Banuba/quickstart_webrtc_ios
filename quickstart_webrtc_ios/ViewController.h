@@ -3,6 +3,4 @@
 
 @interface ViewController : UIViewController <RTCVideoCapturerDelegate>
 
-- (void)statusBarOrientationDidChange:(NSNotification*)notification;
-
 @end
